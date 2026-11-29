@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Anything else about HexIDE
+    url: https://github.com/hexide-io/HexIDE/issues
+    about: Questions, bugs and ideas go to HexIDE's own issue tracker.
+  - name: Report a security problem
+    url: https://github.com/hexide-io/HexIDE/security/policy
+    about: A stolen key, or a record that shouldn't exist. Report it privately, not in a public issue.

@@ -1,0 +1,44 @@
+name: Request a publisher record
+description: Ask for the record that lets HexIDE verify the add-ins you sign. Everything you submit is public.
+title: "Publisher record: "
+labels: [requested]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Everything in this issue is public, and stays public.** That's deliberate: it shows where each record came from.
+
+        **Never paste your private key,** the `.key` file. The request holds your public key, which is all this form needs. If you paste a private key by mistake, treat it as lost: make a new one and submit a new request.
+
+        Before you submit:
+        1. Make the request with HexIDE's packer, `request-publisher`, as [TRUST.md](https://github.com/hexide-io/HexIDE/blob/main/TRUST.md) describes. It writes `request.json` and `request.sig`, and prints your key's fingerprint and the request's SHA-256.
+        2. Publish the fingerprint at the `--fingerprint-url` you gave, an https address on your own site.
+        3. Submit this form from the GitHub account the request names.
+
+        A check runs when you submit, and again whenever you edit the files here. It comments with what it found.
+  - type: textarea
+    id: request
+    attributes:
+      label: request.json
+      description: All of request.json, exactly as the packer wrote it. It's one line.
+    validations:
+      required: true
+  - type: textarea
+    id: signature
+    attributes:
+      label: request.sig
+      description: All of request.sig.
+    validations:
+      required: true
+  - type: textarea
+    id: previous-signature
+    attributes:
+      label: request.prev.sig
+      description: Only when you're replacing the key of a record you already hold. Leave it empty otherwise.
+  - type: checkboxes
+    id: public
+    attributes:
+      label: Public
+      options:
+        - label: I understand that everything here is public, and I haven't pasted a private key.
+          required: true

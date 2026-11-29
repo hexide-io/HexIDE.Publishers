@@ -1,0 +1,143 @@
+# Checks a publisher record request when its issue is opened, reopened or its text is edited.
+#
+# The issue's text is written by whoever opened it, so it is hostile. It reaches nothing but request.js, as the event's
+# JSON file: never a run: line, never a script expression. The check job reads it with a token that can only read this
+# repository. The report job, which may comment and label, runs nothing from the issue, and treats the check's output as
+# hostile too. Nothing here signs or holds signing material: the maintainer issues records offline, with
+# issue-publisher, which repeats every check.
+
+name: Check a publisher request
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+
+permissions: {}
+
+# A newer edit replaces a check still running for an older one. Every edit is checked, a new title included: GitHub
+# reports a change to the text even then (measured 2026-11-29), so the event can't say whether the request changed. The
+# newest run always checks the issue as it stands, and the approval stays only while it holds the request approved.
+concurrency:
+  group: check-request-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+env:
+  # The HexIDE commit the packer is built from, until #5317 ships the packer as a release download. Move it forward
+  # deliberately: verify-request's checks are what this workflow reports.
+  HEXIDE_COMMIT: 916de8c7ee4232ed14df78ae5b8f77b17db63eb3
+
+jobs:
+  check:
+    # An issued request is done: re-checking it would find its own record holding its id, and call it refused.
+    if: contains(github.event.issue.labels.*.name, 'requested') && !contains(github.event.issue.labels.*.name, 'issued')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out this repository, for its ledger and scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: publishers-repo
+          persist-credentials: false
+
+      - name: Check out the packer's source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: hexide-io/HexIDE
+          ref: ${{ env.HEXIDE_COMMIT }}
+          path: hexide
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /global.json
+            /Directory.Packages.props
+            /NuGet.Config
+            /IDE/Directory.Build.props
+            /IDE/HexIDE.Core/
+            /IDE/HexIDE.AddinPacker/
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: hexide/global.json
+
+      # Built before the request is read, so nothing from the issue is on disk while the packer builds.
+      - name: Build the packer
+        run: dotnet build hexide/IDE/HexIDE.AddinPacker/HexIDE.AddinPacker.csproj -c Release -o "$RUNNER_TEMP/packer" -nologo
+
+      - name: Read the request from the issue
+        run: node publishers-repo/.github/scripts/request.js extract "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/request" "$RUNNER_TEMP/result"
+
+      # Exit codes: 0 verified, 2 refused, 3 verified with something only a person can settle, 1 a usage or I/O error.
+      # It runs without the revocation list (the maintainer's decision, 2026-11-29): issue-publisher applies it offline.
+      # The root is hexide-root.pub at the top of this repository, the root every record here is issued under. Once the
+      # ledger holds a record, a check without it would trust records it can't verify, so it stops instead.
+      - name: Check the request with verify-request
+        env:
+          AUTHOR: ${{ github.event.issue.user.login }}
+        run: |
+          if [ ! -f "$RUNNER_TEMP/request/request.json" ]; then exit 0; fi
+          root=()
+          if [ -f publishers-repo/hexide-root.pub ]; then
+            root=(--root publishers-repo/hexide-root.pub)
+          elif compgen -G 'publishers-repo/publishers/*/publisher.json' > /dev/null; then
+            echo "::error::publishers/ holds records, but hexide-root.pub isn't at the top of the repository"
+            exit 1
+          fi
+          set +e
+          dotnet "$RUNNER_TEMP/packer/HexIDE.AddinPacker.dll" verify-request --request "$RUNNER_TEMP/request" \
+            --ledger publishers-repo/publishers --github "$AUTHOR" "${root[@]}" > "$RUNNER_TEMP/result/verify.txt" 2>&1
+          echo $? > "$RUNNER_TEMP/result/verify-exit.txt"
+
+      - name: Look for the key's fingerprint at the request's address
+        continue-on-error: true
+        run: node publishers-repo/.github/scripts/request.js fingerprint "$RUNNER_TEMP/result"
+
+      - name: Keep the request files, exactly as checked
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: request-files
+          path: ${{ runner.temp }}/request
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Keep what the check found
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: request-check
+          path: ${{ runner.temp }}/result
+          if-no-files-found: ignore
+          retention-days: 90
+
+  report:
+    needs: check
+    if: always() && needs.check.result != 'skipped' && needs.check.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out this repository's scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Fetch what the check found
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: request-check
+          path: ${{ runner.temp }}/result
+
+      - name: Comment and label
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          RESULT_DIR: ${{ runner.temp }}/result
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        with:
+          script: |
+            const request = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/request.js`);
+            await request.report({ github, context, resultDir: process.env.RESULT_DIR, runUrl: process.env.RUN_URL });

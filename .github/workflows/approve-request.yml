@@ -1,0 +1,44 @@
+# Marks a publisher record request approved when the organisation's owner comments "Approved sha256:<hash>".
+#
+# Who wrote the comment is decided by GitHub's own record of the commenter's numeric user id, never by a login, which can
+# be renamed and registered again, and never by what the comment says. The hash must be the one the issue's request
+# hashes to now. The check removes the label when the issue no longer holds the request approved, or when it refuses
+# it (check-request.yml).
+# The label only queues the request: the maintainer issues the record offline, where issue-publisher signs nothing
+# unless the request's hash is the one given to it as approved.
+
+name: Approve a publisher request
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+env:
+  # imojenisys, the organisation's owner (the maintainer's decision, 2026-11-29).
+  APPROVER_ID: 288158989
+
+jobs:
+  approve:
+    if: >-
+      github.event.issue.pull_request == null && github.event.comment.user.id == 288158989
+      && contains(github.event.issue.labels.*.name, 'requested') && !contains(github.event.issue.labels.*.name, 'issued')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out this repository's scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Approve, if the hash is the request's
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const request = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/request.js`);
+            await request.approve({ github, context, approverId: Number(process.env.APPROVER_ID) });
